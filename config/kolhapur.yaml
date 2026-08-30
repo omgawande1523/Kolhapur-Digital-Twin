@@ -1,0 +1,287 @@
+# =====================================================================
+# Kolhapur Pluvial-Flood Nowcasting Digital Twin -- Phase 1 config
+# Single source of truth for every stage of the pipeline.
+# Report reference: Section 2.1 (scope), Section 6 (datasets).
+# =====================================================================
+
+project:
+  name: "MRSAC Kolhapur Pluvial-Flood Nowcasting Digital Twin"
+  phase: 1
+  hazard: "pluvial"          # rainfall-driven urban flooding ONLY (Report S2.1)
+  city: "Kolhapur"
+
+# ---------------------------------------------------------------------
+# Area of interest. Bounding box as specified for Phase 1.
+# ---------------------------------------------------------------------
+aoi:
+  name: "Kolhapur city core"
+  bbox_wgs84:                # [min_lon, min_lat, max_lon, max_lat]
+    min_lon: 74.20
+    min_lat: 16.65
+    max_lon: 74.30
+    max_lat: 16.75
+  # UTM 43N -- correct zone for 74.2E. Metric CRS is required so that
+  # slope, flow accumulation and cell areas are computed in metres, not degrees.
+  crs_working: "EPSG:32643"
+  crs_geographic: "EPSG:4326"
+
+# ---------------------------------------------------------------------
+# Common analysis grid (Report S4, Layer 2: "one common map grid").
+# 30 m matches SRTM native resolution -- we do NOT upsample the DEM and
+# pretend to a precision the elevation data does not have.
+# ---------------------------------------------------------------------
+grid:
+  resolution_m: 30
+  resampling: "bilinear"     # continuous rasters; nearest is used for class rasters
+
+# ---------------------------------------------------------------------
+# Documented flood events used for back-testing (Report S9).
+# Dates bracket the recorded peak so that Sentinel-1 pre/post pairs
+# can be selected either side of it.
+# ---------------------------------------------------------------------
+events:
+  kolhapur_2019:
+    label: "August 2019 Kolhapur flood"
+    pre_window:  ["2019-07-15", "2019-07-28"]
+    flood_window: ["2019-08-04", "2019-08-12"]   # recorded peak 5-9 Aug 2019
+    peak_date: "2019-08-08"
+    # !! NO SENTINEL-1 GROUND TRUTH AVAILABLE !!
+    # Verified against the CDSE catalogue: the earliest S1 GRD product over this
+    # AOI in 2019 is 2019-10-07. There is NO GRD and NO SLC anywhere in the
+    # 2019 monsoon (Jun-Sep). The 2019 event can therefore be reconstructed from
+    # IMD rainfall and simulated, but it CANNOT be independently validated with
+    # SAR. Treated as a forward simulation only -- never scored.
+    sar_truth_available: false
+    validation_timestamp: null
+
+  kolhapur_2021:
+    label: "July 2021 Kolhapur flood"
+    pre_window:  ["2021-07-01", "2021-07-12"]
+    flood_window: ["2021-07-21", "2021-07-29"]   # rainfall peak 24 Jul (127.5 mm, IMD)
+    peak_date: "2021-07-24"
+    sar_truth_available: true
+    # The ONLY S1 acquisition over Kolhapur between 18-31 Jul 2021.
+    # It precedes the rainfall peak by two days, so the back-test scores the
+    # model AT THIS INSTANT (a genuine nowcast target) rather than at the peak.
+    # Scoring at the peak would require ground truth that does not exist.
+    sar_pre_date:  "2021-07-10"
+    sar_flood_date: "2021-07-22"
+    validation_timestamp: "2021-07-22T06:25:00+05:30"   # 00:55 UTC
+
+
+# ---------------------------------------------------------------------
+# Nowcast configuration (Report S2.1: "roughly 3-6 hours ahead").
+# ---------------------------------------------------------------------
+nowcast:
+  lead_times_h: [1, 2, 3, 4, 5, 6]
+  refresh_minutes: 30        # matches the RTDAS 15-30 min cadence (Report S5)
+
+# ---------------------------------------------------------------------
+# Alert thresholds (Report S5, S7.3).
+#
+# !! SUPERVISOR NOTE !!
+# The river-stage numbers below are taken from the dashboard mockup in
+# the Phase-1 report (Figure 3), NOT from an official WRD/CWC gauge
+# datum sheet. Published Panchganga levels for Rajaram Bandhara are
+# usually quoted in FEET on a local datum, so these MUST be confirmed
+# against the official WRD notification before any operational use.
+# ---------------------------------------------------------------------
+alerts:
+  river_stage:
+    gauge: "Rajaram Bandhara (Panchganga)"
+    warning_level_m: 43.0
+    danger_level_m: 45.1
+    units: "m (report mockup datum - UNVERIFIED, see note above)"
+  rainfall_intensity_mmhr:
+    watch: 15
+    warning: 30
+    critical: 50
+  rainfall_24h_mm:
+    watch: 65      # IMD "heavy rainfall" lower bound
+    warning: 115   # IMD "very heavy rainfall"
+    critical: 205  # IMD "extremely heavy rainfall"
+  inundation_area_sqkm:
+    watch: 1.0
+    warning: 3.0
+    critical: 6.0
+
+# ---------------------------------------------------------------------
+# Simplified hydrology-hydraulic model parameters (Report S4 Layer 4).
+# See src/mrsac_twin/layer4_model/hydro.py for what each one does and
+# for an explicit statement of how this differs from LISFLOOD-FP/HEC-RAS.
+# ---------------------------------------------------------------------
+hydrology:
+  # SCS-CN curve numbers by land-cover class (AMC-II, hydrologic soil group C,
+  # which is representative of the basaltic/clayey soils of the Kolhapur plateau).
+  curve_numbers:
+    built_up: 92
+    bare_soil: 86
+    cropland: 78
+    vegetation: 70
+    water: 100
+  manning_n:
+    built_up: 0.030
+    bare_soil: 0.025
+    cropland: 0.035
+    vegetation: 0.060
+    water: 0.030
+  # Fraction of accumulated runoff depth that is routed downslope per
+  # iteration of the fill-and-spill solver. Lower = more diffusive/slower.
+  routing_fraction: 0.25
+  routing_iterations: 60
+  min_depth_m: 0.05          # below this a cell is reported as dry
+  depth_classes_m: [0.3, 1.5]  # dashboard legend breaks: <0.3, 0.3-1.5, >1.5
+
+# ---------------------------------------------------------------------
+# ML residual-correction layer (Report S7.1).
+# ---------------------------------------------------------------------
+ml:
+  architecture: "ConvLSTM"
+  sequence_length: 4         # number of past timesteps fed to the network
+  hidden_channels: [16, 16]
+  kernel_size: 3
+  epochs: 60
+  batch_size: 4
+  learning_rate: 0.001
+  patch_size: 64             # training patches sampled from the grid
+  patches_per_epoch: 64
+  seed: 42
+
+# ---------------------------------------------------------------------
+# Validation (Report S9).
+# ---------------------------------------------------------------------
+validation:
+  metrics: ["csi", "iou", "pod", "far", "f1", "accuracy"]
+  baselines: ["no_flood", "rainfall_threshold"]
+  sar_water_threshold_db: -16.0   # VV backscatter below this is open water
+  sar_change_threshold_db: -3.0   # drop vs pre-event scene indicating new water
+
+# ---------------------------------------------------------------------
+# Data sources (Report S6 / S15). Portal URLs are the report's own.
+# ---------------------------------------------------------------------
+sources:
+  copernicus:
+    catalogue_url: "https://catalogue.dataspace.copernicus.eu/odata/v1/Products"
+    token_url: "https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token"
+    download_url: "https://download.dataspace.copernicus.eu/odata/v1/Products"
+    s1_collection: "SENTINEL-1"
+    s2_collection: "SENTINEL-2"
+    s1_product_type: "GRD"
+    s2_product_type: "S2MSI2A"
+    max_cloud_cover: 60
+  srtm:
+    # SRTM 1-arcsec (30 m). OpenTopography is the practical programmatic route;
+    # USGS EarthExplorer (Report S15) is the manual/official route.
+    opentopography_url: "https://portal.opentopography.org/API/globaldem"
+    dem_type: "SRTMGL1"
+    earthexplorer_url: "https://earthexplorer.usgs.gov/"
+  imd:
+    # IMD Pune gridded rainfall, 0.25 deg daily (Report S6).
+    portal_url: "https://www.imdpune.gov.in/cmpg/Griddata/Rainfall_25_NetCDF.html"
+  cwc:
+    india_wris_url: "https://indiawris.gov.in/"
+    nwdp_url: "https://nwdp.nwic.gov.in/"
+
+paths:
+  data_raw: "data/raw"
+  data_interim: "data/interim"
+  data_processed: "data/processed"
+  data_external: "data/external"
+
+# =====================================================================
+# RESERVOIR / DAM RELEASE ADVISORY  (added Phase-1b)
+#
+# !! EVERY NUMBER IN THIS BLOCK IS AN ILLUSTRATIVE STAND-IN !!
+# There is no real-time reservoir telemetry in this pipeline. Storage,
+# inflow and outflow for Radhanagari Dam are held by MKVDC / Water
+# Resources Dept and were NOT available for this build -- the same
+# institutional access gap the README already records.
+#
+# The figures below are approximate values from public sources, recorded
+# here so the advisory logic has something to run against. They have NOT
+# been checked against an official MKVDC/WRD design or gate-operation
+# document. Each carries `verified: false`. They must be replaced with
+# official figures before the advisory means anything operationally.
+# =====================================================================
+reservoirs:
+  verified: false
+  source_note: >
+    Approximate public-domain figures for illustration only. Confirm every
+    value against MKVDC / WRD dam records before any operational use.
+  dams:
+    radhanagari:
+      name: "Radhanagari Dam"
+      river: "Bhogawati (Panchganga tributary)"
+      # Approximate location. NOTE: this is ~45 km south-west of the
+      # modelled AOI, so the dam and its catchment lie ENTIRELY OUTSIDE
+      # the 120 km2 grid this project simulates. See reservoir.py.
+      lat: 16.402
+      lon: 73.966
+      inside_modelled_aoi: false
+      distance_to_aoi_km: 45
+
+      # Storage. 8.36 TMC gross ~= 236.7 million m3 (1 TMC = 28.317 Mm3).
+      gross_storage_mcm: 236.7
+      live_storage_mcm: 212.0
+      dead_storage_mcm: 24.7
+
+      # Catchment draining to the dam. ESTIMATED -- not derived from this
+      # project's DEM, because the catchment is outside the grid.
+      catchment_area_km2: 105.0
+      catchment_curve_number: 75      # forested Ghat catchment, AMC-II
+
+      # Outflow limits. BOTH ESTIMATED.
+      max_outflow_m3s: 1200.0         # combined gates + spillway, ESTIMATED
+      downstream_safe_conveyance_m3s: 850.0  # ESTIMATED / ILLUSTRATIVE
+
+      # Operating rule curve.
+      flood_cushion_fraction: 0.15    # keep 15% of live storage free in monsoon
+      target_monsoon_storage_pct: 70  # seasonal target used as the stand-in
+                                      # for an unavailable live storage reading
+
+advisory:
+  # Horizon over which forecast inflow is accumulated for the release rule.
+  inflow_horizon_h: 24
+  # Release is stepped, not continuous, so the recommendation is explainable.
+  release_steps:
+    hold: 0.0
+    gradual: 0.35        # fraction of downstream safe conveyance
+    high: 0.85
+  # If the basin nowcast is already at or above this alert level, the
+  # advisory refuses to increase release regardless of storage pressure.
+  downstream_hold_at_level: 2   # 0 Normal 1 Watch 2 Warning 3 Critical
+
+# =====================================================================
+# LANDSLIDE SUSCEPTIBILITY PROXY  (added Phase-1b)
+#
+# !! UNVALIDATED PROXY -- NOT A GEOTECHNICAL MODEL !!
+# No GSI Bhukosh inventory and no InSAR deformation series are in this
+# pipeline, so there is NO ground truth to score against and NO skill
+# score is produced. See landslide_susceptibility.py.
+#
+# Slope classes follow the common heuristic/index family used in
+# simplified regional susceptibility mapping. The weights are NOT
+# calibrated for the Western Ghats.
+# =====================================================================
+landslide:
+  validated: false
+  slope_thresholds_deg:      # lower bound of each slope class
+    negligible: 0.0
+    low: 10.0
+    moderate: 15.0
+    high: 25.0
+  # Rainfall trigger. Antecedent wetness plus short-duration intensity,
+  # in the spirit of published intensity-duration thresholds.
+  rainfall_trigger:
+    antecedent_5day_mm_moderate: 100.0
+    antecedent_5day_mm_high: 200.0
+    intensity_24h_mm_moderate: 65.0    # IMD "heavy"
+    intensity_24h_mm_high: 115.0       # IMD "very heavy"
+  # Land-cover susceptibility weights (ESA WorldCover hydro classes).
+  landcover_weight:
+    built_up: 0.8      # engineered slopes, cut-and-fill
+    bare_soil: 1.0     # least root cohesion
+    cropland: 0.9
+    vegetation: 0.6    # root reinforcement reduces shallow failure
+    water: 0.0
+  class_labels: ["Negligible", "Low", "Moderate", "High"]

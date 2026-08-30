@@ -1,0 +1,100 @@
+# Ruff configuration for the MRSAC Kolhapur Digital Twin.
+#
+# The point of this file is to make `ruff check` MEANINGFUL for this codebase:
+# a clean run should mean "nothing is wrong", not "186 findings, most of which
+# we have collectively agreed to ignore". Rules are therefore either enabled
+# and obeyed, or disabled here with a written reason.
+
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = [
+    "E",      # pycodestyle errors
+    "F",      # pyflakes -- unused imports/variables, undefined names
+    "I",      # import sorting
+    "UP",     # pyupgrade
+    "B",      # bugbear
+    "C4",     # comprehensions
+    "PERF",   # performance anti-patterns
+    "RUF",    # ruff-specific
+]
+
+ignore = [
+    # The codebase uses str.format() consistently and deliberately, including
+    # inside long multi-line log messages and HTML builders where f-strings
+    # would hurt readability. Converting ~106 call sites would be pure churn in
+    # a codebase whose model modules are explicitly frozen. Not a defect.
+    "UP032",  # f-string instead of format()
+
+    # dict()/list() calls are used in a few places for readability alongside
+    # multi-line keyword arguments. Harmless.
+    "C408",   # unnecessary dict()/list() call
+
+    # E501 is handled by line-length above; long URLs and cited references in
+    # docstrings are allowed to run over.
+    "E501",
+
+    # int(round(x)) appears in grid.py's cell-count arithmetic. round() already
+    # returns int, but the explicit cast documents the intent that a grid
+    # dimension is a whole number of cells. Behaviour-identical either way, and
+    # grid.py defines the analysis grid every raster in the project is aligned
+    # to -- not worth touching for a cosmetic nit.
+    "RUF046",
+
+    # The `# noqa: E402` markers on post-sys.path imports are correct flake8
+    # practice and document why those imports sit below executable code. Ruff
+    # does not raise E402 there (it understands the sys.path preamble), which
+    # makes the markers "unused" from ruff's point of view only. Deleting 34 of
+    # them would break the flake8 path for zero gain.
+    "RUF100",  # unused noqa
+
+    # Adding `strict=` to zip() is NOT a formatting change: it introduces a new
+    # ValueError path on length mismatch. That is a behaviour change, and one of
+    # the six sites is inside the frozen hydro.py. Left alone deliberately; if a
+    # future pass wants it, each site needs its own think, not a bulk fix.
+    "B905",   # zip() without explicit strict=
+
+    # En dashes and minus signs in dashboard strings are intentional typography.
+    "RUF001",
+
+    # list concatenation vs unpacking -- pure style, and one site is in the
+    # frozen ml_correction.py.
+    "RUF005",
+
+    # Compact `a = x; b = y` lines in the test suite are deliberate and local.
+    "E702",
+]
+
+[lint.per-file-ignores]
+# FROZEN MODULES. These five carry the project's computed results, and the
+# polish pass that added this config was explicitly forbidden from changing
+# anything that could alter their output. They are left byte-untouched, so the
+# one cosmetic finding each still carries (an import-sort in reservoir.py) is
+# ignored here rather than "fixed". Re-enable deliberately if they are ever
+# reopened for real work.
+"src/mrsac_twin/layer4_model/hydro.py" = ["I001"]
+"src/mrsac_twin/layer4_model/ml_correction.py" = ["I001"]
+"src/mrsac_twin/layer4_model/metrics.py" = ["I001"]
+"src/mrsac_twin/layer4_model/reservoir.py" = ["I001"]
+"src/mrsac_twin/layer3_features/landslide_susceptibility.py" = ["I001"]
+
+# Every script and the dashboard must call sys.path.insert() before importing
+# the package, because they run as files rather than as installed modules.
+# The `# noqa: E402` comments on those imports are therefore correct and
+# intentional -- E402 is selected above precisely so those markers stay
+# meaningful rather than becoming dead annotations.
+"scripts/*.py" = []
+"tests/test_pipeline.py" = [
+    # `yy, xx = np.mgrid[...]` in a fixture that only slopes along x. The unused
+    # half documents the grid's shape and makes the sibling fixtures read
+    # alike. Left as-is: this file holds the original 24 pipeline tests and is
+    # kept stable on purpose.
+    "RUF059",
+]
+"tests/*.py" = [
+    "S101",   # asserts are the point of a test file
+]
+
+[lint.isort]
+known-first-party = ["mrsac_twin"]

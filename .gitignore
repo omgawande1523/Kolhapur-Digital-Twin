@@ -1,0 +1,14 @@
+.venv/
+.env
+__pycache__/
+*.pyc
+data/raw/
+data/interim/
+data/processed/
+*.zip
+*.SAFE/
+.pytest_cache/
+*.egg-info/
+.ruff_cache/
+*.bak
+*.head

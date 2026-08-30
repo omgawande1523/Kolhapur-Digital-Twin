@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kolhapur Flood Nowcasting — MRSAC Digital Twin Phase 1</title>
+
+<!--
+  Theme is applied BEFORE first paint. This script is deliberately inline and
+  synchronous (not deferred, not in app.js) so the stored preference is on the
+  <html> element before the stylesheet paints anything -- otherwise a dark-mode
+  user gets a white flash on every load.
+-->
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem('mrsac-theme');
+      if (t !== 'dark' && t !== 'light') {
+        t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {
+      document.documentElement.setAttribute('data-theme', 'light');
+    }
+  })();
+</script>
+
+<!-- Leaflet, vendored locally rather than hotlinked from a CDN: the project
+     claims to run without external services, and a CDN <script> would break
+     that. Only CircleMarkers are used, so Leaflet's marker images are never
+     requested. -->
+<link rel="stylesheet" href="vendor/leaflet.css">
+<script src="vendor/leaflet.js"></script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ===================================================================
+     Icon sprite. Hand-drawn stroke icons, 1.5px weight, 24x24 box.
+     No icon library, no emoji: the brief asks for line icons and emoji
+     render inconsistently across platforms and carry no stroke weight.
+     =================================================================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!--
+      Icons are <symbol viewBox="0 0 24 24"> rather than bare <g>. That matters:
+      <use> inherits a symbol's viewBox, so a 24x24 drawing scales into the 18px
+      .ic box. With a plain <g> there is no viewBox to inherit and the browser
+      renders the top-left 18x18 slice of the artwork instead -- every icon
+      arrives cropped. Learned the hard way; do not convert these back to <g>.
+    -->
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4.5-4.5"/><circle cx="12" cy="17" r="1.2"/></symbol>
+    <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3.2c0 0 5.8 6.2 5.8 9.9a5.8 5.8 0 0 1-11.6 0C6.2 9.4 12 3.2 12 3.2z"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.2 21 19.2H3L12 4.2z"/><path d="M12 10v4.2"/><path d="M12 17.1h.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 11.2v5"/><path d="M12 8.2h.01"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.6v2.3"/><path d="M12 19.1v2.3"/><path d="M2.6 12h2.3"/><path d="M19.1 12h2.3"/><path d="M5.4 5.4l1.6 1.6"/><path d="M17 17l1.6 1.6"/><path d="M18.6 5.4L17 7"/><path d="M7 17l-1.6 1.6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.3A8.6 8.6 0 0 1 9.7 3.5a8.6 8.6 0 1 0 10.8 10.8z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.4 2.9 8.2 12 13l9.1-4.8L12 3.4z"/><path d="M2.9 13.6 12 18.4l9.1-4.8"/></symbol>
+    <symbol id="i-map" viewBox="0 0 24 24"><path d="M2.9 6.4 9 3.6l6 2.8 6.1-2.8v14L15 20.4l-6-2.8-6.1 2.8v-14z"/><path d="M9 3.6v14"/><path d="M15 6.4v14"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3.4 3.4v17.2h17.2"/><path d="M7.4 17V11"/><path d="M11.8 17V6.6"/><path d="M16.2 17v-7.6"/></symbol>
+    <symbol id="i-dam" viewBox="0 0 24 24"><path d="M3.2 20.4V7.2l4.4 2.6 4.4-2.6 4.4 2.6 4.4-2.6v13.2z"/><path d="M3.2 14.4h17.6"/></symbol>
+    <symbol id="i-slope" viewBox="0 0 24 24"><path d="M2.8 20.4h18.4"/><path d="M3.6 20.4 12 5.2l8.4 15.2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M3.8 12.6 9.4 18.2 20.2 5.8"/></symbol>
+    <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="6.2" rx="7.6" ry="3"/><path d="M4.4 6.2v11.6c0 1.7 3.4 3 7.6 3s7.6-1.3 7.6-3V6.2"/><path d="M4.4 12c0 1.7 3.4 3 7.6 3s7.6-1.3 7.6-3"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.8 21V3.4"/><path d="M5.8 4.4h12.4l-2.5 4 2.5 4H5.8"/></symbol>
+  </defs>
+</svg>
+
+<div class="shell">
+
+  <!-- ============================ SIDEBAR ============================ -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-eyebrow">MRSAC · Digital Twin</div>
+      <h1 class="brand-name">Kolhapur<br>Flood Nowcasting</h1>
+      <div class="brand-sub">Phase 1 · Pluvial proof-of-concept</div>
+    </div>
+
+    <nav class="nav" id="nav" aria-label="Sections">
+      <a class="nav-item" href="#overview"   data-page="overview"><svg class="ic"><use href="#i-map"/></svg><span>Overview</span></a>
+      <a class="nav-item" href="#rainfall"   data-page="rainfall"><svg class="ic"><use href="#i-chart"/></svg><span>Rainfall &amp; sensors</span></a>
+      <a class="nav-item" href="#reservoir"  data-page="reservoir"><svg class="ic"><use href="#i-dam"/></svg><span>Reservoir advisory</span></a>
+      <a class="nav-item" href="#landslide"  data-page="landslide"><svg class="ic"><use href="#i-slope"/></svg><span>Landslide layer</span></a>
+      <a class="nav-item" href="#validation" data-page="validation"><svg class="ic"><use href="#i-check"/></svg><span>Validation</span></a>
+      <a class="nav-item" href="#provenance" data-page="provenance"><svg class="ic"><use href="#i-db"/></svg><span>Data provenance</span></a>
+    </nav>
+
+    <div class="side-block">
+      <label class="field-label" for="event-select">Event</label>
+      <div class="select-wrap">
+        <select id="event-select" class="select"></select>
+        <svg class="ic select-chev"><use href="#i-chevron"/></svg>
+      </div>
+    </div>
+
+    <div class="side-foot">
+      <div class="theme-row">
+        <span class="field-label" style="margin:0">Appearance</span>
+        <button id="theme-toggle" class="theme-toggle" type="button"
+                aria-label="Toggle dark mode" aria-pressed="false">
+          <svg class="ic ic-sun"><use href="#i-sun"/></svg>
+          <svg class="ic ic-moon"><use href="#i-moon"/></svg>
+          <span class="theme-knob" aria-hidden="true"></span>
+        </button>
+      </div>
+      <p class="side-note">
+        A second client for the same API that powers the Streamlit dashboard.
+        Every figure is fetched live from <code>:8000</code>; nothing here is
+        hard-coded.
+      </p>
+    </div>
+  </aside>
+
+  <!-- ============================= MAIN ============================= -->
+  <main class="main">
+
+    <!-- API-unreachable banner, shown only on fetch failure -->
+    <div id="api-error" class="callout callout-critical" hidden>
+      <div class="callout-head">
+        <span class="sev-swatch" style="background:var(--status-critical)"></span>
+        <svg class="ic"><use href="#i-alert"/></svg>
+        <span class="callout-sev">API unreachable</span>
+      </div>
+      <div class="callout-body" id="api-error-body"></div>
+    </div>
+
+    <!-- ---------------------------- OVERVIEW --------------------------- -->
+    <section class="page" id="page-overview">
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">Kolhapur · Panchganga catchment</div>
+          <h2 class="page-title">Pluvial Flood Nowcast</h2>
+        </div>
+        <div class="head-meta" id="ov-meta"></div>
+      </header>
+
+      <div id="ov-disclaimer"></div>
+      <div id="ov-skill"></div>
+
+      <div class="kpi-grid" id="ov-kpis"></div>
+
+      <div class="split">
+        <section class="panel">
+          <div class="panel-head">
+            <h3 class="panel-title">Nowcast map</h3>
+            <span class="eyebrow" id="map-meta"></span>
+          </div>
+          <div class="lead-row">
+            <span class="field-label" style="margin:0">Nowcast horizon</span>
+            <div class="lead-buttons" id="lead-buttons"></div>
+          </div>
+          <div class="map-layers" id="map-layers">
+            <label class="chk"><input type="checkbox" id="lyr-flood" checked><span>Predicted flood extent</span></label>
+            <label class="chk"><input type="checkbox" id="lyr-stations" checked><span>Stations (synthetic)</span></label>
+            <label class="chk"><input type="checkbox" id="lyr-basemap" checked><span>Basemap</span></label>
+          </div>
+          <div class="map-wrap">
+            <div id="leaf-map" role="img" aria-label="Predicted inundation depth over Kolhapur"></div>
+            <div class="map-empty" id="map-empty" hidden></div>
+          </div>
+          <div class="legend" id="map-legend"></div>
+          <div id="map-note"></div>
+          <p class="fineprint">
+            Depth raster fetched from <code>/nowcast/{event}/raster</code> — the
+            same product the Streamlit map draws. North is up; the frame is the
+            120 km² analysis grid in EPSG:32643.
+          </p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h3 class="panel-title">Active alerts</h3>
+            <span class="eyebrow" id="alert-count"></span>
+          </div>
+          <div id="ov-alerts"></div>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">Predicted inundation by lead time</h3>
+          <span class="eyebrow">km² · from /nowcast frames</span>
+        </div>
+        <div id="ov-leadchart"></div>
+      </section>
+    </section>
+
+    <!-- ---------------------------- RAINFALL --------------------------- -->
+    <section class="page" id="page-rainfall" hidden>
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">Observed &amp; modelled inputs</div>
+          <h2 class="page-title">Rainfall &amp; sensors</h2>
+        </div>
+      </header>
+      <div id="rf-caveat"></div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">Rainfall, river stage and predicted inundation</h3>
+          <span class="eyebrow" id="rf-window"></span>
+        </div>
+        <div id="rf-charts"></div>
+        <p class="fineprint">
+          Drawn as stacked panels sharing one x-axis, never a dual-axis chart —
+          two measures on two arbitrary scales invite false readings of where
+          the lines cross. The vertical rule marks the nowcast instant.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h3 class="panel-title">Station readings at nowcast time</h3>
+          <span class="eyebrow" id="rf-station-note"></span>
+        </div>
+        <div id="rf-stations"></div>
+      </section>
+    </section>
+
+    <!-- ---------------------------- RESERVOIR -------------------------- -->
+    <section class="page" id="page-reservoir" hidden>
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">Layer 4 · Phase-1b advisory</div>
+          <h2 class="page-title">Reservoir advisory</h2>
+        </div>
+      </header>
+      <div id="res-caveat"></div>
+      <div id="res-body"></div>
+    </section>
+
+    <!-- ---------------------------- LANDSLIDE -------------------------- -->
+    <section class="page" id="page-landslide" hidden>
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">Layer 3 · Phase-1b proxy</div>
+          <h2 class="page-title">Landslide susceptibility</h2>
+        </div>
+      </header>
+      <div id="ls-caveat"></div>
+      <div id="ls-body"></div>
+    </section>
+
+    <!-- ---------------------------- VALIDATION ------------------------- -->
+    <section class="page" id="page-validation" hidden>
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">Report §9 · measured, not claimed</div>
+          <h2 class="page-title">Validation</h2>
+        </div>
+      </header>
+      <div id="val-body"></div>
+    </section>
+
+    <!-- ---------------------------- PROVENANCE ------------------------- -->
+    <section class="page" id="page-provenance" hidden>
+      <header class="page-head">
+        <div>
+          <div class="eyebrow">What is real, what is a stand-in</div>
+          <h2 class="page-title">Data provenance</h2>
+        </div>
+      </header>
+      <div id="prov-body"></div>
+    </section>
+
+    <footer class="foot">
+      <span>MRSAC Kolhapur Pluvial-Flood Nowcasting Digital Twin · Phase 1</span>
+      <span id="foot-src"></span>
+    </footer>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
